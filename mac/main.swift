@@ -442,6 +442,9 @@ final class SkinView: NSView {
     var eqWindow: SkinWindow?
     var eqView: EQView?
     var eqVisible: Bool { eqWindow?.isVisible ?? false }
+    var milkWindow: SkinWindow?
+    var milkFrame: VideoFrameView?
+    var milkVisible: Bool { milkWindow?.isVisible ?? false }
     var hint = ""
     var hintUntil = 0
     var hideTries = 0
@@ -477,6 +480,7 @@ final class SkinView: NSView {
             isOn: { web.random }, act: { [unowned self] in self.webCmd("pl_random") }),
         Btn(x: 210, y: 89, w: 28, h: 15, up: "noloop_up", down: "noloop_down", onUp: "loop_up", onDown: "loop_down",
             isOn: { web.loop }, act: { [unowned self] in self.webCmd("pl_loop") }),
+        Btn(x: 24, y: 43, w: 76, h: 16, up: nil, down: nil, act: { [unowned self] in self.toggleMilk() }),      // the visualizer area
         Btn(x: 219, y: 58, w: 23, h: 12, up: "eqoff_up", down: "eqoff_down", onUp: "eqon_up", onDown: "eqon_down",
             isOn: { [unowned self] in self.eqVisible }, act: { [unowned self] in self.toggleEQ() }),
         Btn(x: 242, y: 58, w: 23, h: 12, up: "ploff_up", down: "ploff_down", onUp: "plon_up", onDown: "plon_down",
@@ -542,6 +546,43 @@ final class SkinView: NSView {
         if plVisible { web.pollPlaylist() }
     }
     func toggleEQ() { toggleChild(eqWindow, key: "eqVisible") }
+    // MilkDrop: made on first use, opens beside the main window, draws and listens only while it is open
+    func toggleMilk() {
+        guard let win = window else { return }
+        if projectMShare.isEmpty { hint = "PROJECTM IS NOT INSTALLED - BREW INSTALL PROJECTM"; hintUntil = tick + 24; redraw(); return }
+        if milkWindow == nil {
+            let f = VideoFrameView(main: self)
+            let w = SkinWindow(contentRect: NSRect(x: 0, y: 0, width: f.vw * scale, height: f.vh * scale),
+                               styleMask: [.borderless], backing: .buffered, defer: false)
+            w.title = "VLC Winamp MilkDrop"
+            w.isReleasedWhenClosed = false
+            w.backgroundColor = .black
+            w.hasShadow = true
+            w.contentView = f
+            milkFrame = f
+            milkWindow = w
+        }
+        guard let mw = milkWindow, let f = milkFrame else { return }
+        if mw.isVisible {
+            f.milk.stop()
+            win.removeChildWindow(mw)
+            mw.orderOut(nil)
+        } else {
+            let size = NSSize(width: f.vw * scale, height: f.vh * scale)
+            var x = win.frame.maxX
+            if let scr = win.screen, x + size.width > scr.visibleFrame.maxX { x = max(scr.visibleFrame.minX, win.frame.minX - size.width) }
+            mw.setFrame(NSRect(x: x, y: win.frame.maxY - size.height, width: size.width, height: size.height), display: true)
+            f.layoutMilk()
+            f.redraw()
+            win.addChildWindow(mw, ordered: .above)
+            mw.orderFront(nil)
+            mw.makeFirstResponder(f.milk)
+            f.milk.start()
+        }
+        UserDefaults.standard.set(mw.isVisible, forKey: "mdVisible")
+        redraw()
+    }
+    @objc func menuMilk() { toggleMilk() }
     func play() {
         if !vlc.isRunning { vlc.launch(); return }
         if !vlc.state.playing { cmd("play") }
@@ -577,6 +618,7 @@ final class SkinView: NSView {
         win.setFrame(NSRect(x: win.frame.minX, y: top - size.height, width: size.width, height: size.height), display: true)
         redraw()
         dockPlaylist()
+        if milkVisible { milkFrame?.applySize() }
     }
     @objc func menuShowVLC() { vlc.show() }
     @objc func menuOnTop() { toggleOnTop() }
@@ -595,6 +637,8 @@ final class SkinView: NSView {
             let it = m.addItem(withTitle: "Size \(s)x", action: #selector(setScale(_:)), keyEquivalent: "")
             it.target = self; it.tag = s; it.state = s == scale ? .on : .off
         }
+        let milk = m.addItem(withTitle: "MilkDrop", action: #selector(menuMilk), keyEquivalent: "")
+        milk.target = self; milk.state = milkVisible ? .on : .off
         let top = m.addItem(withTitle: "Always on Top", action: #selector(menuOnTop), keyEquivalent: "")
         top.target = self; top.state = UserDefaults.standard.bool(forKey: "onTop") ? .on : .off
         m.addItem(.separator())
@@ -1399,6 +1443,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         view.refresh()
         window.makeKeyAndOrderFront(nil)
         if UserDefaults.standard.bool(forKey: "eqVisible") { view.toggleEQ() }
+        if UserDefaults.standard.bool(forKey: "mdVisible") { view.toggleMilk() }
         if UserDefaults.standard.bool(forKey: "plVisible") { view.togglePlaylist() }
         window.makeFirstResponder(view)
         NSApp.activate(ignoringOtherApps: true)
@@ -1406,6 +1451,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         RunLoop.main.add(t, forMode: .common)
         timer = t
     }
+    func applicationWillTerminate(_ n: Notification) { view.milkFrame?.milk.stop() }
     func windowDidMove(_ n: Notification) {
         UserDefaults.standard.set(Double(window.frame.minX), forKey: "left")
         UserDefaults.standard.set(Double(window.frame.maxY), forKey: "top")

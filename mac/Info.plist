@@ -15,9 +15,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.5</string>
+	<string>1.6</string>
 	<key>CFBundleVersion</key>
-	<string>6</string>
+	<string>7</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>12.0</string>
 	<key>NSAppTransportSecurity</key>
@@ -27,6 +27,8 @@
 	</dict>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>The skin window reads what VLC is playing and sends it play, seek and volume commands.</string>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>The MilkDrop window listens to the sound VLC is playing to draw its visuals.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 </dict>
