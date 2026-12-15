@@ -7,3 +7,7 @@
  This skin was originally created by [Baegus](https://www.deviantart.com/baegus/), but it lacked a control to show the VLC video window; if you closed the VLC video window, there was no path to make it reappear. This "fork" transforms both the Winamp image logo in the main window and the Winamp text logo in the small/focus window into clickable buttons that open the VLC video window.
 
  Released under the same license terms (CC BY-NC 3.0) as the original skin.
+
+## macOS
+
+VLC for macOS cannot load skins. The [`mac`](mac/) folder holds a small app that draws this skin from the same images and controls the running VLC; see [`mac/README.md`](mac/README.md).
