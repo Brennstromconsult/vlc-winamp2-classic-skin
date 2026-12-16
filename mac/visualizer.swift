@@ -224,8 +224,10 @@ final class MilkView: NSOpenGLView {
     }
     override func mouseDown(with e: NSEvent) {
         window?.makeFirstResponder(self)
-        if e.clickCount == 2 { toggleFullScreen() } else if !isInFullScreenMode { window?.performDrag(with: e) }
+        if e.clickCount == 2 { toggleFullScreen() } else if !isInFullScreenMode { main.layout.begin(window, e) }
     }
+    override func mouseDragged(with e: NSEvent) { main.layout.drag(e) }
+    override func mouseUp(with e: NSEvent) { main.layout.end() }
     override func keyDown(with e: NSEvent) {
         guard let pm = pm else { return }
         if e.keyCode == 53 { if isInFullScreenMode { toggleFullScreen() }; return }         // esc
@@ -278,9 +280,7 @@ final class VideoFrameView: NSView {
     }
     func applySize() {
         guard let win = window else { return }
-        let top = win.frame.maxY
-        let size = NSSize(width: vw * scale, height: vh * scale)
-        win.setFrame(NSRect(x: win.frame.minX, y: top - size.height, width: size.width, height: size.height), display: true)
+        main.layout.resize(win, main.layout.size(of: win))
         layoutMilk()
         redraw()
     }
@@ -317,23 +317,24 @@ final class VideoFrameView: NSView {
     override func mouseDown(with e: NSEvent) {
         let p = skinPoint(e)
         if let i = buttons.firstIndex(where: { $0.hit(p) }) { drag = .button(i); dragInside = true; redraw(); return }
-        if p.0 >= vw - 20 && p.1 >= vh - 20 { drag = .resize(vw, vh, NSEvent.mouseLocation); return }
-        window?.performDrag(with: e)
+        if p.0 >= vw - 20 && p.1 >= vh - 20 { drag = .resize(vw, vh, mousePoint(e)); return }
+        main.layout.begin(window, e)
     }
     override func mouseDragged(with e: NSEvent) {
         switch drag {
         case .button(let i): dragInside = i < buttons.count && buttons[i].hit(skinPoint(e)); redraw()
         case .resize(let w0, let h0, let start):
-            let now = NSEvent.mouseLocation
+            let now = mousePoint(e)
             let w = max(250, min(2000, w0 + Int(((now.x - start.x) / CGFloat(scale)).rounded())))
             let h = max(116, min(2000, h0 + Int(((start.y - now.y) / CGFloat(scale)).rounded())))
             if w != vw || h != vh { vw = w; vh = h; applySize() }
-        case .none: break
+        case .none: main.layout.drag(e)
         }
     }
     override func mouseUp(with e: NSEvent) {
         let d = drag
         drag = .none
+        main.layout.end()
         if case .button(let i) = d {
             let fire = dragInside
             redraw()

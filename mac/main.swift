@@ -181,7 +181,10 @@ final class VLC {
 // ---------------------------------------------------------------- VLC's local web interface
 // Shuffle, repeat, the playlist and the stream details are not in VLC's AppleScript; they come from
 // http://127.0.0.1:<http-port>/requests/, with the port and password read from VLC's own settings file.
-struct PLItem { let id: String; let name: String; let dur: Int }
+struct PLItem {
+    let id: String; let name: String; let dur: Int; let uri: String
+    var file: URL? { uri.hasPrefix("file://") ? URL(string: uri) : nil }        // nil for a stream
+}
 
 let videoExt: Set<String> = ["mp4", "mkv", "mov", "avi", "webm", "m4v", "mpg", "mpeg", "wmv", "flv", "ts"]
 let mediaExt: Set<String> = ["mp3", "flac", "wav", "aiff", "aif", "m4a", "aac", "ogg", "oga", "opus", "wma", "ape", "mka", "wv", "mpc",
@@ -346,10 +349,11 @@ final class VLCWeb {
         func walk(_ n: [String: Any]) {
             if (n["type"] as? String) == "leaf" {
                 var name = n["name"] as? String ?? ""
-                if let u = n["uri"] as? String, u.hasPrefix("file://"), let url = URL(string: u) {
+                let uri = n["uri"] as? String ?? ""
+                if uri.hasPrefix("file://"), let url = URL(string: uri) {
                     name = url.deletingPathExtension().lastPathComponent
                 }
-                out.append(PLItem(id: n["id"] as? String ?? "", name: name, dur: n["duration"] as? Int ?? -1))
+                out.append(PLItem(id: n["id"] as? String ?? "", name: name, dur: n["duration"] as? Int ?? -1, uri: uri))
             } else {
                 for c in n["children"] as? [[String: Any]] ?? [] { walk(c) }
             }
@@ -445,6 +449,7 @@ final class SkinView: NSView {
     var milkWindow: SkinWindow?
     var milkFrame: VideoFrameView?
     var milkVisible: Bool { milkWindow?.isVisible ?? false }
+    lazy var layout = Layout(self)
     var hint = ""
     var hintUntil = 0
     var hideTries = 0
@@ -510,45 +515,23 @@ final class SkinView: NSView {
         if !web.available { hint = "VLC WEB INTERFACE IS OFF"; hintUntil = tick + 16; redraw(); return }
         web.command(c)
     }
-    // the equalizer sits under the main window and the playlist under that, as in Winamp
-    func dockPlaylist() {
-        guard let win = window else { return }
-        var y = win.frame.minY
-        if let ew = eqWindow, let ev = eqView, ew.isVisible {
-            let size = NSSize(width: W * scale, height: ev.ph * scale)
-            ew.setFrame(NSRect(x: win.frame.minX, y: y - size.height, width: size.width, height: size.height), display: true)
-            y -= size.height
-            ev.redraw()
-        }
-        if let pw = plWindow, let pv = plView, pw.isVisible {
-            let size = NSSize(width: pv.pw * scale, height: pv.ph * scale)
-            pw.setFrame(NSRect(x: win.frame.minX, y: y - size.height, width: size.width, height: size.height), display: true)
-            pv.redraw()
-        }
-    }
+    // key: "eq", "pl" or "md"; where the window opens and whether it travels with this one is Layout's business
     func toggleChild(_ child: NSWindow?, key: String) {
-        guard let win = window, let c = child else { return }
-        if c.isVisible {
-            win.removeChildWindow(c)
-            c.orderOut(nil)
-        } else {
-            win.addChildWindow(c, ordered: .above)
-            c.orderFront(nil)
-        }
-        UserDefaults.standard.set(c.isVisible, forKey: key)
-        dockPlaylist()
+        guard let c = child else { return }
+        if c.isVisible { layout.hide(c) } else { layout.show(key, c) }
+        UserDefaults.standard.set(c.isVisible, forKey: key + "Visible")
         if !web.available && c.isVisible { hint = "VLC WEB INTERFACE IS OFF"; hintUntil = tick + 16 }
         redraw()
     }
     func togglePlaylist() {
-        toggleChild(plWindow, key: "plVisible")
+        toggleChild(plWindow, key: "pl")
         web.wantPlaylist = plVisible
+        plView?.redraw()
         if plVisible { web.pollPlaylist() }
     }
-    func toggleEQ() { toggleChild(eqWindow, key: "eqVisible") }
-    // MilkDrop: made on first use, opens beside the main window, draws and listens only while it is open
+    func toggleEQ() { toggleChild(eqWindow, key: "eq"); eqView?.redraw() }
+    // MilkDrop: made on first use, draws and listens only while it is open
     func toggleMilk() {
-        guard let win = window else { return }
         if projectMShare.isEmpty { hint = "PROJECTM IS NOT INSTALLED - BREW INSTALL PROJECTM"; hintUntil = tick + 24; redraw(); return }
         if milkWindow == nil {
             let f = VideoFrameView(main: self)
@@ -565,17 +548,11 @@ final class SkinView: NSView {
         guard let mw = milkWindow, let f = milkFrame else { return }
         if mw.isVisible {
             f.milk.stop()
-            win.removeChildWindow(mw)
-            mw.orderOut(nil)
+            layout.hide(mw)
         } else {
-            let size = NSSize(width: f.vw * scale, height: f.vh * scale)
-            var x = win.frame.maxX
-            if let scr = win.screen, x + size.width > scr.visibleFrame.maxX { x = max(scr.visibleFrame.minX, win.frame.minX - size.width) }
-            mw.setFrame(NSRect(x: x, y: win.frame.maxY - size.height, width: size.width, height: size.height), display: true)
+            layout.show("md", mw)
             f.layoutMilk()
             f.redraw()
-            win.addChildWindow(mw, ordered: .above)
-            mw.orderFront(nil)
             mw.makeFirstResponder(f.milk)
             f.milk.start()
         }
@@ -598,28 +575,43 @@ final class SkinView: NSView {
     func toggleOnTop() {
         let on = !UserDefaults.standard.bool(forKey: "onTop")
         UserDefaults.standard.set(on, forKey: "onTop")
-        window?.level = on ? .floating : .normal
+        for w in [window, eqWindow, plWindow, milkWindow] { w?.level = on ? .floating : .normal }
         redraw()
     }
     func toggleShade() {
         shade.toggle()
         UserDefaults.standard.set(shade, forKey: "shade")
-        resizeWindow()
+        if let w = window { layout.resize(w, layout.size(of: w)) }
+        redraw()
     }
     @objc func setScale(_ item: NSMenuItem) {
+        let old = scale
         scale = item.tag
         UserDefaults.standard.set(scale, forKey: "scale")
-        resizeWindow()
-    }
-    func resizeWindow() {
-        guard let win = window else { return }
-        let top = win.frame.maxY
-        let size = NSSize(width: W * scale, height: fbH * scale)
-        win.setFrame(NSRect(x: win.frame.minX, y: top - size.height, width: size.width, height: size.height), display: true)
+        layout.rescale(CGFloat(scale) / CGFloat(old))
         redraw()
-        dockPlaylist()
-        if milkVisible { milkFrame?.applySize() }
+        plView?.redraw()
+        eqView?.redraw()
+        milkFrame?.layoutMilk()
+        milkFrame?.redraw()
     }
+    // right-click: the playing file in Finder (a stream has none)
+    var playingFile: URL? {
+        let p = vlc.state.path
+        let u = p.hasPrefix("file://") ? URL(string: p) : (p.hasPrefix("/") ? URL(fileURLWithPath: p) : nil)
+        return u.flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil }
+    }
+    func finderMenu(_ file: URL, _ e: NSEvent, in v: NSView) {
+        let m = NSMenu()
+        let it = m.addItem(withTitle: "Show in Finder", action: #selector(showInFinder(_:)), keyEquivalent: "")
+        it.target = self
+        it.representedObject = file
+        NSMenu.popUpContextMenu(m, with: e, for: v)
+    }
+    @objc func showInFinder(_ item: NSMenuItem) {
+        if let f = item.representedObject as? URL { NSWorkspace.shared.activateFileViewerSelecting([f]) }
+    }
+    override func rightMouseDown(with e: NSEvent) { if let f = playingFile { finderMenu(f, e, in: self) } }
     @objc func menuShowVLC() { vlc.show() }
     @objc func menuOnTop() { toggleOnTop() }
     @objc func menuAbout() {
@@ -793,7 +785,7 @@ final class SkinView: NSView {
             drag = .seek; seekPos = seekFraction(p.0); redraw(); return
         }
         if e.clickCount == 2 && p.1 < 14 { toggleShade(); return }
-        window?.performDrag(with: e)
+        layout.begin(window, e)
     }
     override func mouseDragged(with e: NSEvent) {
         let p = skinPoint(e)
@@ -801,7 +793,7 @@ final class SkinView: NSView {
         case .button(let i): dragInside = hit(buttons[i], p); redraw()
         case .volume: setVolume(p.0)
         case .seek: seekPos = seekFraction(p.0); redraw()
-        case .none: break
+        case .none: layout.drag(e)
         }
     }
     override func mouseUp(with e: NSEvent) {
@@ -817,7 +809,7 @@ final class SkinView: NSView {
             vlc.state.time = t
             cmd("set current time to \(t)")
         case .volume: refresh()
-        case .none: break
+        case .none: layout.end()
         }
     }
     override func keyDown(with e: NSEvent) {
@@ -849,7 +841,7 @@ final class PlaylistView: NSView {
     let canvas = Canvas(w: 275, h: 116)
     var cols = max(0, min(29, UserDefaults.standard.integer(forKey: "plCols")))
     var rows = max(0, min(23, UserDefaults.standard.object(forKey: "plRows") as? Int ?? 4))
-    var shade = false
+    var shade = UserDefaults.standard.bool(forKey: "plShade")
     var top = 0
     var selection = Set<String>()
     var anchor: String?
@@ -914,12 +906,10 @@ final class PlaylistView: NSView {
     }
 
     // ---- actions
-    func toggleShade() { shade.toggle(); applySize() }
+    func toggleShade() { shade.toggle(); UserDefaults.standard.set(shade, forKey: "plShade"); applySize() }
     func applySize() {
         guard let win = window else { return }
-        let topEdge = win.frame.maxY
-        let size = NSSize(width: pw * scale, height: ph * scale)
-        win.setFrame(NSRect(x: win.frame.minX, y: topEdge - size.height, width: size.width, height: size.height), display: true)
+        main.layout.resize(win, main.layout.size(of: win))
         top = min(top, maxTop)
         redraw()
     }
@@ -1058,7 +1048,7 @@ final class PlaylistView: NSView {
         let p = skinPoint(e)
         if let i = buttons.firstIndex(where: { $0.hit(p) }) { drag = .button(i); dragInside = true; redraw(); return }
         if !shade {
-            if p.0 >= pw - 20 && p.1 >= ph - 20 { drag = .resize(cols, rows, NSEvent.mouseLocation); return }
+            if p.0 >= pw - 20 && p.1 >= ph - 20 { drag = .resize(cols, rows, mousePoint(e)); return }
             if p.0 >= pw - 17 && p.0 < pw - 5 && p.1 >= 20 && p.1 < ph - 38 { drag = .thumb; setTop(fromY: p.1); return }
             if p.0 >= 10 && p.0 < pw - 25 && p.1 >= 20 && p.1 < ph - 38 {
                 let i = top + (p.1 - 20) / rowH
@@ -1084,23 +1074,33 @@ final class PlaylistView: NSView {
             }
         }
         if e.clickCount == 2 && p.1 < 20 { toggleShade(); return }
-        window?.performDrag(with: e)
+        main.layout.begin(window, e)
+    }
+    // right-click on a row: its file in Finder (a stream row has no menu)
+    override func rightMouseDown(with e: NSEvent) {
+        let p = skinPoint(e)
+        guard !shade, p.0 >= 10, p.0 < pw - 25, p.1 >= 20, p.1 < ph - 38 else { return }
+        let items = web.items, i = top + (p.1 - 20) / rowH
+        guard i < items.count else { return }
+        if !selection.contains(items[i].id) { selection = [items[i].id]; anchor = items[i].id; redraw() }
+        if let f = items[i].file { main.finderMenu(f, e, in: self) }
     }
     override func mouseDragged(with e: NSEvent) {
         switch drag {
         case .button(let i): dragInside = i < buttons.count && buttons[i].hit(skinPoint(e)); redraw()
         case .thumb: setTop(fromY: skinPoint(e).1)
         case .resize(let c0, let r0, let start):
-            let now = NSEvent.mouseLocation
+            let now = mousePoint(e)
             let c = max(0, min(29, c0 + Int(((now.x - start.x) / CGFloat(scale) / 25).rounded())))
             let r = max(0, min(23, r0 + Int(((start.y - now.y) / CGFloat(scale) / 29).rounded())))
             if c != cols || r != rows { cols = c; rows = r; applySize() }
-        case .none: break
+        case .none: main.layout.drag(e)
         }
     }
     override func mouseUp(with e: NSEvent) {
         let d = drag
         drag = .none
+        main.layout.end()
         if case .button(let i) = d {
             let fire = dragInside
             redraw()
@@ -1143,7 +1143,7 @@ final class EQView: NSView {
     enum EDrag { case none, button(Int), slider(Int), volume }
     unowned let main: SkinView
     let canvas = Canvas(w: W, h: H)
-    var shade = false
+    var shade = UserDefaults.standard.bool(forKey: "eqShade")
     var drag = EDrag.none
     var dragInside = false
     var scale: Int { main.scale }
@@ -1171,7 +1171,12 @@ final class EQView: NSView {
                 }),
         ]
     }
-    func toggleShade() { shade.toggle(); main.dockPlaylist(); redraw() }
+    func toggleShade() {
+        shade.toggle()
+        UserDefaults.standard.set(shade, forKey: "eqShade")
+        if let w = window { main.layout.resize(w, main.layout.size(of: w)) }
+        redraw()
+    }
     func sliderX(_ i: Int) -> Int { i == 0 ? 21 : 78 + 18 * (i - 1) }
     func db(_ i: Int) -> Double { i == 0 ? web.eqPreamp : web.eqBands[i - 1] }
     func value(_ i: Int) -> Double { min(1, max(0, (db(i) + 20) / 40)) }
@@ -1240,7 +1245,7 @@ final class EQView: NSView {
             drag = .slider(i); web.eqHold = true; setSlider(i, y: p.1); return
         }
         if e.clickCount == 2 && p.1 < 14 { toggleShade(); return }
-        window?.performDrag(with: e)
+        main.layout.begin(window, e)
     }
     override func mouseDragged(with e: NSEvent) {
         let p = skinPoint(e)
@@ -1248,7 +1253,7 @@ final class EQView: NSView {
         case .button(let i): dragInside = i < buttons.count && buttons[i].hit(p); redraw()
         case .slider(let i): setSlider(i, y: p.1)
         case .volume: main.setVolume(114 + Int((Double(p.0 - 62) / 94 * 51).rounded())); redraw()
-        case .none: break
+        case .none: main.layout.drag(e)
         }
     }
     override func mouseUp(with e: NSEvent) {
@@ -1264,10 +1269,216 @@ final class EQView: NSView {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { web.eqHold = false }
             redraw()
         case .volume: main.refresh(); redraw()
-        case .none: break
+        case .none: main.layout.end()
         }
     }
     override func keyDown(with e: NSEvent) { main.keyDown(with: e) }
+}
+
+// where the pointer was for this event, in screen points. Taken from the event, not from the live pointer, so a
+// drag stays exact when the window has already moved under it.
+func mousePoint(_ e: NSEvent) -> NSPoint {
+    guard let c = e.cgEvent?.location, let first = NSScreen.screens.first else { return NSEvent.mouseLocation }
+    return NSPoint(x: c.x, y: first.frame.maxY - c.y)
+}
+
+// ---------------------------------------------------------------- window layout
+// The equalizer, playlist and MilkDrop windows behave like Winamp's. Dragged near an edge of another skin
+// window, a window snaps flush to it. Windows that touch the main window, directly or through each other,
+// travel with it (they are its child windows). A window pulled away is free and stays where it is put.
+// Nothing is moved when another window is shown or hidden; a window that changes size keeps its neighbours.
+final class Layout {
+    unowned let view: SkinView
+    var restoring = false                       // at launch: put every window back before judging who touches whom
+    private var moving: NSWindow?
+    private var grab = NSPoint.zero
+    private var riders: [NSWindow] = []
+    private var stowed: [NSWindow] = []
+    init(_ v: SkinView) { view = v }
+
+    var mainWin: NSWindow? { view.window }
+    var parts: [(key: String, win: NSWindow)] {
+        var a: [(key: String, win: NSWindow)] = []
+        if let w = view.eqWindow { a.append(("eq", w)) }
+        if let w = view.plWindow { a.append(("pl", w)) }
+        if let w = view.milkWindow { a.append(("md", w)) }
+        return a
+    }
+    var visible: [NSWindow] { ([mainWin] + parts.map { $0.win }).compactMap { $0 }.filter { $0.isVisible } }
+    func size(of w: NSWindow) -> NSSize {
+        let s = view.scale
+        if w === view.eqWindow, let v = view.eqView { return NSSize(width: W * s, height: v.ph * s) }
+        if w === view.plWindow, let v = view.plView { return NSSize(width: v.pw * s, height: v.ph * s) }
+        if w === view.milkWindow, let v = view.milkFrame { return NSSize(width: v.vw * s, height: v.vh * s) }
+        return NSSize(width: W * s, height: view.fbH * s)
+    }
+
+    // ---- who touches whom
+    func touch(_ a: NSRect, _ b: NSRect) -> Bool {
+        let ox = min(a.maxX, b.maxX) - max(a.minX, b.minX), oy = min(a.maxY, b.maxY) - max(a.minY, b.minY)
+        return (ox > 1 && (abs(a.minY - b.maxY) < 1 || abs(a.maxY - b.minY) < 1)) ||
+               (oy > 1 && (abs(a.minX - b.maxX) < 1 || abs(a.maxX - b.minX) < 1))
+    }
+    // the visible windows reached from `start` over touching edges, passing only through windows that are `ok`
+    func chain(from start: NSWindow, _ ok: (NSWindow) -> Bool = { _ in true }) -> [NSWindow] {
+        let all = visible
+        var out: [NSWindow] = [], edge = [start]
+        while let w = edge.popLast() {
+            for n in all where n !== start && !out.contains(where: { $0 === n }) && ok(n) && touch(w.frame, n.frame) {
+                out.append(n); edge.append(n)
+            }
+        }
+        return out
+    }
+    // child windows of the main window = the ones that travel with it; each open window's place is remembered
+    func relink() {
+        guard !restoring, let m = mainWin, m.isVisible, !m.isMiniaturized else { return }
+        let on = chain(from: m)
+        let d = UserDefaults.standard, s = CGFloat(view.scale)
+        for (key, w) in parts {
+            let a = w.isVisible && on.contains { $0 === w }
+            if a && w.parent == nil { m.addChildWindow(w, ordered: .above) }
+            if !a && w.parent != nil { w.parent?.removeChildWindow(w) }
+            guard w.isVisible else { continue }
+            d.set(a, forKey: key + "Docked")
+            d.set(Double((w.frame.minX - m.frame.minX) / s), forKey: key + "DX")      // skin pixels from the main window's top-left
+            d.set(Double((m.frame.maxY - w.frame.maxY) / s), forKey: key + "DY")
+            d.set(Double(w.frame.minX), forKey: key + "Left")                         // screen points, for a free window
+            d.set(Double(w.frame.maxY), forKey: key + "Top")
+        }
+    }
+
+    // ---- dragging a window by hand, so it can snap
+    func begin(_ w: NSWindow?, _ e: NSEvent) {
+        guard let w = w else { return }
+        let m = mousePoint(e)
+        moving = w
+        grab = NSPoint(x: m.x - w.frame.minX, y: m.y - w.frame.minY)
+        riders = w === mainWin ? chain(from: w) : []
+    }
+    func drag(_ e: NSEvent) {
+        guard let w = moving else { return }
+        let m = mousePoint(e)
+        var r = w.frame
+        r.origin = NSPoint(x: (m.x - grab.x).rounded(), y: (m.y - grab.y).rounded())
+        let others = visible.filter { o in o !== w && !riders.contains { $0 === o } }.map { $0.frame }
+        w.setFrameOrigin(snap(r, others, CGFloat(10 * view.scale)))
+    }
+    func end() {
+        if moving == nil { return }
+        moving = nil
+        riders = []
+        relink()
+    }
+    // the nearest edge within `d`: against the other window's side, or lined up with it
+    func snap(_ r: NSRect, _ others: [NSRect], _ d: CGFloat) -> NSPoint {
+        var dx: CGFloat = 0, dy: CGFloat = 0, bx = d + 0.5, by = d + 0.5
+        for t in others {
+            if r.minY < t.maxY + d && r.maxY > t.minY - d {
+                for c in [t.maxX - r.minX, t.minX - r.maxX, t.minX - r.minX, t.maxX - r.maxX] where abs(c) < bx { bx = abs(c); dx = c }
+            }
+            if r.minX < t.maxX + d && r.maxX > t.minX - d {
+                for c in [t.maxY - r.minY, t.minY - r.maxY, t.minY - r.minY, t.maxY - r.maxY] where abs(c) < by { by = abs(c); dy = c }
+            }
+        }
+        return NSPoint(x: r.minX + dx, y: r.minY + dy)
+    }
+
+    // ---- a window changes size (small-bar switch, resize corner). Its top-left stays, and the windows under it
+    // or to its right keep touching it. A window standing on the main window's stack, or left of it, keeps its
+    // bottom or right edge instead, so the main window never moves.
+    func resize(_ w: NSWindow, _ size: NSSize) {
+        let old = w.frame
+        if old.size == size { return }
+        guard w.isVisible else {
+            w.setFrame(NSRect(x: old.minX, y: old.maxY - size.height, width: size.width, height: size.height), display: true)
+            return
+        }
+        let below = chain(from: w) { $0.frame.maxY < old.minY + 1 }, above = chain(from: w) { $0.frame.minY > old.maxY - 1 }
+        let right = chain(from: w) { $0.frame.minX > old.maxX - 1 }, left = chain(from: w) { $0.frame.maxX < old.minX + 1 }
+        let keepBottom = below.contains { $0 === mainWin }, keepRight = right.contains { $0 === mainWin }
+        let dh = size.height - old.height, dw = size.width - old.width
+        var plan: [(NSWindow, NSRect)] = visible.filter { $0 !== w }.map { ($0, $0.frame) }
+        for i in plan.indices {
+            let f = plan[i].0
+            if (keepBottom ? above : below).contains(where: { $0 === f }) { plan[i].1.origin.y += keepBottom ? dh : -dh }
+            if (keepRight ? left : right).contains(where: { $0 === f }) { plan[i].1.origin.x += keepRight ? -dw : dw }
+        }
+        w.setFrame(NSRect(x: keepRight ? old.maxX - size.width : old.minX, y: keepBottom ? old.minY : old.maxY - size.height,
+                          width: size.width, height: size.height), display: true)
+        for (f, r) in plan { f.setFrame(r, display: true) }
+        relink()
+    }
+    // the size 1x / 2x / 3x switch: each group of touching windows grows from its first window's top-left
+    func rescale(_ k: CGFloat) {
+        var plan: [(NSWindow, NSRect)] = []
+        for a in visible where !plan.contains(where: { $0.0 === a }) {
+            for g in [a] + chain(from: a) {
+                let z = size(of: g)
+                let x = a.frame.minX + ((g.frame.minX - a.frame.minX) * k).rounded()
+                let top = a.frame.maxY + ((g.frame.maxY - a.frame.maxY) * k).rounded()
+                plan.append((g, NSRect(x: x, y: top - z.height, width: z.width, height: z.height)))
+            }
+        }
+        for (w, r) in plan { w.setFrame(r, display: true) }
+        relink()
+    }
+
+    // ---- showing and hiding
+    func hide(_ w: NSWindow) {
+        w.parent?.removeChildWindow(w)
+        w.orderOut(nil)
+        relink()
+    }
+    func show(_ key: String, _ w: NSWindow) {
+        guard let m = mainWin else { return }
+        w.setFrame(place(key, w, m), display: true)
+        w.level = m.level
+        w.orderFront(nil)
+        relink()
+    }
+    // back where it was: at its place on the main window if it was attached and that place still touches and is
+    // empty, or at its own place on screen if it was free. Otherwise under the main window's stack (MilkDrop: beside).
+    func place(_ key: String, _ w: NSWindow, _ m: NSWindow) -> NSRect {
+        let d = UserDefaults.standard, s = CGFloat(view.scale), z = size(of: w)
+        let open = visible.filter { $0 !== w }
+        if d.object(forKey: key + "Docked") != nil {
+            if d.bool(forKey: key + "Docked") {
+                let r = NSRect(x: m.frame.minX + (d.double(forKey: key + "DX") * s).rounded(),
+                               y: m.frame.maxY - (d.double(forKey: key + "DY") * s).rounded() - z.height, width: z.width, height: z.height)
+                let group = [m] + chain(from: m)
+                if restoring || (group.contains { touch($0.frame, r) } && !open.contains { $0.frame.insetBy(dx: 1, dy: 1).intersects(r) }) { return r }
+            } else {
+                let r = NSRect(x: d.double(forKey: key + "Left"), y: d.double(forKey: key + "Top") - z.height, width: z.width, height: z.height)
+                if NSScreen.screens.contains(where: { $0.visibleFrame.intersects(r) }) { return r }
+            }
+        }
+        if key == "md" {
+            var x = m.frame.maxX
+            if let scr = m.screen, x + z.width > scr.visibleFrame.maxX { x = max(scr.visibleFrame.minX, m.frame.minX - z.width) }
+            return NSRect(x: x, y: m.frame.maxY - z.height, width: z.width, height: z.height)
+        }
+        var y = m.frame.minY
+        while let hit = open.first(where: { $0.frame.insetBy(dx: 1, dy: 1).intersects(NSRect(x: m.frame.minX, y: y - z.height, width: z.width, height: z.height)) }),
+              hit.frame.minY < y { y = hit.frame.minY }
+        return NSRect(x: m.frame.minX, y: y - z.height, width: z.width, height: z.height)
+    }
+
+    // ---- the free windows go away and come back with the main window, as the attached ones do
+    func stow() {
+        stowed = parts.map { $0.win }.filter { $0.isVisible && $0.parent == nil }
+        for w in stowed { w.orderOut(nil) }
+    }
+    func unstow() {
+        for w in stowed { w.orderFront(nil) }
+        stowed = []
+    }
+    // the app comes forward: so do all its windows, the clicked one on top
+    func raiseAll() {
+        let key = NSApp.keyWindow
+        for w in visible where w !== key { w.orderFront(nil) }
+        key?.orderFront(nil)
+    }
 }
 
 final class SkinWindow: NSWindow {
@@ -1412,7 +1623,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         view.plView = pv
         view.plWindow = pwin
         let ev = EQView(main: view)
-        let ewin = SkinWindow(contentRect: NSRect(x: 0, y: 0, width: W * view.scale, height: H * view.scale),
+        let ewin = SkinWindow(contentRect: NSRect(x: 0, y: 0, width: W * view.scale, height: ev.ph * view.scale),
                               styleMask: [.borderless], backing: .buffered, defer: false)
         ewin.title = "VLC Winamp Equalizer"
         ewin.isReleasedWhenClosed = false
@@ -1442,9 +1653,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
         view.refresh()
         window.makeKeyAndOrderFront(nil)
+        view.layout.restoring = true
         if UserDefaults.standard.bool(forKey: "eqVisible") { view.toggleEQ() }
         if UserDefaults.standard.bool(forKey: "mdVisible") { view.toggleMilk() }
         if UserDefaults.standard.bool(forKey: "plVisible") { view.togglePlaylist() }
+        view.layout.restoring = false
+        view.layout.relink()
         window.makeFirstResponder(view)
         NSApp.activate(ignoringOtherApps: true)
         let t = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in self?.view.onTimer() }
@@ -1456,6 +1670,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         UserDefaults.standard.set(Double(window.frame.minX), forKey: "left")
         UserDefaults.standard.set(Double(window.frame.maxY), forKey: "top")
     }
+    func windowWillMiniaturize(_ n: Notification) { view.layout.stow() }
+    func windowDidDeminiaturize(_ n: Notification) { view.layout.unstow() }
+    func applicationDidBecomeActive(_ n: Notification) { view?.layout.raiseAll() }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)

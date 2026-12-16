@@ -17,6 +17,13 @@ It opens with VLC, closes with VLC, and hides VLC's own window, so it behaves li
   window frame, driven by VLC's sound. Keys in that window: N or right arrow or space next preset, P or left
   arrow previous, R random, L lock the preset, F or double-click full screen, Esc leaves full screen.
   It resizes from the bottom-right corner.
+- Right-click a playlist row, or the main window for the playing track: "Show in Finder" reveals the file.
+  A stream has no file, so it gets no menu.
+- Windows snap like Winamp's. Drag the equalizer, playlist or MilkDrop window near an edge of another skin
+  window and it snaps flush to it. Windows that touch the main window, directly or through each other, move
+  with it. A window pulled away is free: it stays where it is put and no longer follows. Opening, closing,
+  the small-bar switch, resizing and the size switch do not throw the other windows back to a default place;
+  a window that changes size keeps the windows under it attached. The layout is kept between launches.
 - The Winamp logo button shows VLC's own window. A video file brings that window back by itself.
 - Top-left menu button: size 1x / 2x / 3x, always on top, about, quit skin only.
 - Keys: Z previous, X play, C pause, V stop, B next, arrows seek and volume.
@@ -27,7 +34,6 @@ The X button quits VLC, as in the original skin.
 
 - No equalizer presets, and the MISC and LIST OPTS playlist buttons do nothing (as in the original theme).
 - The skin's separate video window is not built; video plays in VLC's own window.
-- Window positions of the equalizer and playlist are not remembered; they dock under the main window.
 
 ## Build
 
